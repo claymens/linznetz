@@ -1,0 +1,36 @@
+# LINZ NETZ anchor entities for Home Assistant.
+#
+# Add this to configuration.yaml (merge into an existing `template:` key if you
+# already have one), then restart Home Assistant.
+#
+# These sensors deliberately have NO state. All data reaches HA through
+# ha_import.py (recorder/import_statistics), which writes the hourly history
+# under these entity IDs. The entities only exist so the Energy Dashboard has
+# something to attach that history to.
+#
+# Do NOT give them a real value (e.g. an SQL sensor reading power_data.db):
+# HA's recorder would then compile its own statistics for them on top of the
+# imported ones and corrupt the Energy Dashboard totals. A template sensor that
+# renders `none` stays "unknown", never polls, and logs nothing.
+template:
+  - sensor:
+      - name: "Linz Netz Energy"
+        unique_id: linz_netz_energy
+        state: "{{ none }}"
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing
+
+      - name: "Linz Netz Grid"
+        unique_id: linz_netz_grid
+        state: "{{ none }}"
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing
+
+      - name: "Linz Netz Community"
+        unique_id: linz_netz_community
+        state: "{{ none }}"
+        unit_of_measurement: kWh
+        device_class: energy
+        state_class: total_increasing

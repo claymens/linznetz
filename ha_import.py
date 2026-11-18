@@ -133,6 +133,10 @@ async def import_series(ws, msg_id: int, statistic_id: str, name: str, col: str,
             "metadata": {
                 "has_mean": False,
                 "has_sum":  True,
+                # Required since HA 2026.11 (omitting them is deprecated and will be
+                # rejected): 0 = StatisticMeanType.NONE, unit_class matches kWh.
+                "mean_type":  0,
+                "unit_class": "energy",
                 "name":     name,
                 "source":   "recorder",
                 "statistic_id": statistic_id,
