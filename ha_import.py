@@ -29,10 +29,14 @@ TZ       = ZoneInfo("Europe/Vienna")
 CHUNK    = 2000  # hourly entries per WebSocket message
 
 
+# External statistics: "<source>:<id>" with source != "recorder". They live only in
+# HA's statistics tables and need no entity, so nothing in HA polls, warns, or shows
+# as unavailable. The Energy Dashboard picks them up by name.
+SOURCE = "linznetz"
 SERIES = [
-    ("sensor.linz_netz_energy",    "Linz Netz Energy",    "energy_kwh"),
-    ("sensor.linz_netz_grid",      "Linz Netz Grid",      "grid_kwh"),
-    ("sensor.linz_netz_community", "Linz Netz Community", "community_kwh"),
+    (f"{SOURCE}:energy",    "Linz Netz Energy",    "energy_kwh"),
+    (f"{SOURCE}:grid",      "Linz Netz Grid",      "grid_kwh"),
+    (f"{SOURCE}:community", "Linz Netz Community", "community_kwh"),
 ]
 
 
@@ -138,7 +142,7 @@ async def import_series(ws, msg_id: int, statistic_id: str, name: str, col: str,
                 "mean_type":  0,
                 "unit_class": "energy",
                 "name":     name,
-                "source":   "recorder",
+                "source":   SOURCE,
                 "statistic_id": statistic_id,
                 "unit_of_measurement": "kWh",
             },

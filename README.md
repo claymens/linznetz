@@ -21,7 +21,6 @@ Scrapes quarter-hourly power consumption data from the LINZ NETZ portal, stores 
 | `db_update.py` | Imports CSVs from `power_archive/` into `power_data.db` |
 | `viewer.html` | Browser-based viewer for the SQLite database |
 | `ha_import.py` | Pushes history to Home Assistant for the Energy Dashboard (optional) |
-| `ha/linznetz_sensors.yaml` | Home Assistant anchor entities to paste into `configuration.yaml` (optional) |
 
 ## Setup
 
@@ -151,51 +150,38 @@ Table: `consumption`
 
 ## Home Assistant Integration (optional)
 
-Two things work together to give the Energy Dashboard full historical data:
+`ha_import.py` (run via `python main.py --ha`) pushes the hourly history into Home Assistant's long-term statistics over the WebSocket API, as **external statistics**:
 
-1. **Anchor sensors** in `configuration.yaml` — three stateless template sensors that only register the entity IDs `sensor.linz_netz_energy`, `sensor.linz_netz_grid` and `sensor.linz_netz_community`. They never hold a value.
+| Statistic ID | Name | Column |
+|---|---|---|
+| `linznetz:energy` | Linz Netz Energy | `energy_kwh` |
+| `linznetz:grid` | Linz Netz Grid | `grid_kwh` |
+| `linznetz:community` | Linz Netz Community | `community_kwh` |
 
-2. **`ha_import.py`** — triggered via `python main.py --ha`, reads `power_data.db`, and pushes the complete hourly history into HA's statistics database under those same entity IDs via the WebSocket API.
+External statistics live only in HA's statistics tables. There are **no entities and nothing to add to `configuration.yaml`**: nothing in HA polls, logs warnings, or shows as unavailable, and the Energy Dashboard uses them directly. Re-running the import is safe — existing hours are updated, new ones are appended.
 
-The anchor sensors must exist in HA before running the import. Re-running `ha_import.py` after a new `python main.py` is safe — existing entries are updated, new ones are appended.
+> Do **not** create sensors for this data (SQL, template or otherwise). An entity that reports a value makes HA compile its own statistics, which double-counts against the import; an entity without a value shows up as unavailable in Energy validation.
 
-> **Why the sensors have no state:** all data comes from the statistics import. If the entities reported a numeric value, HA's recorder would compile its own statistics for them on top of the imported ones and corrupt the Energy Dashboard totals. So do **not** point an SQL sensor at `power_data.db`.
-
-### Step 1 — Add the anchor sensors to `configuration.yaml`
-
-Copy the contents of [`ha/linznetz_sensors.yaml`](ha/linznetz_sensors.yaml) into your `configuration.yaml` (merge the sensors into your existing `template:` key if you have one) and **restart Home Assistant** (**Developer Tools → YAML → Restart**).
-
-After the restart, verify the entities appear under **Developer Tools → States** as `sensor.linz_netz_energy`, `sensor.linz_netz_grid`, `sensor.linz_netz_community`, each with state `unknown`.
-
-#### Migrating from the old SQL sensors
-
-Earlier versions of this README used `sql:` sensors reading `/config/power_data.db`. Those poll every 30 seconds and log `... returned no results` three times per poll whenever the file is empty or missing. To migrate:
-
-1. Delete the three `Linz Netz` entries under `sql:` in `configuration.yaml` (and the `sql:` key if nothing else uses it).
-2. Add the template sensors from `ha/linznetz_sensors.yaml`.
-3. Restart Home Assistant. The entity IDs stay the same, so the imported history and the Energy Dashboard configuration are kept.
-4. Any placeholder `/config/power_data.db` can be deleted.
-
-### Step 2 — Create a Long-Lived Access Token in HA
+### Step 1 — Create a Long-Lived Access Token in HA
 
 **Profile → Security → Long-Lived Access Tokens → Create token** — copy it, shown only once.
 
-### Step 3 — Configure `.env`
+### Step 2 — Configure `.env`
 
 ```
 HA_URL=ws://homeassistant.local:8123/api/websocket
 HA_TOKEN=your_long_lived_access_token
 ```
 
-### Step 4 — Run the initial import
+### Step 3 — Run the initial import
 
 ```bash
 python main.py --ha_full
 ```
 
-Re-downloads all months from the portal, updates the database, and pushes the full hourly history to HA. No restart required afterwards. After this one-time backfill, use `python main.py --ha` for ongoing incremental updates.
+Re-downloads all months from the portal, updates the database, and pushes the full hourly history to HA. No restart required. After this one-time backfill, use `python main.py --ha` for ongoing incremental updates.
 
-### Step 5 — Configure the Energy Dashboard
+### Step 4 — Configure the Energy Dashboard
 
 1. **Settings → Dashboards → Energy**
 2. Under **Electricity grid → Grid consumption**, click **Add consumption**
@@ -203,7 +189,15 @@ Re-downloads all months from the portal, updates the database, and pushes the fu
 4. Optionally add **Linz Netz Community** as a second source or Solar source.
 5. Save — historical data appears immediately
 
-> **Note:** the `sensor.linz_netz_*` entities always show `unknown`. This is expected — they are anchors only. The Energy Dashboard data comes entirely from the statistics import and is unaffected.
+### Migrating from older versions
+
+Older versions imported into `sensor.linz_netz_*` and needed SQL sensors (reading `/config/power_data.db`) or template sensors in `configuration.yaml` to anchor them. The SQL sensors logged `... returned no results` three times every 30 seconds; either kind shows as unavailable in Energy validation. To migrate:
+
+1. Update this repo and run `python main.py --ha_full` (or, without re-downloading, `python -c "import asyncio, ha_import; asyncio.run(ha_import.main(full=True))"`) to create the `linznetz:*` statistics.
+2. In **Settings → Dashboards → Energy**, replace the old Linz Netz sources with the new **Linz Netz Grid** / **Linz Netz Community** entries.
+3. Remove the `Linz Netz` sensors (`sql:` or `template:`) from `configuration.yaml` and restart HA. Delete any placeholder `/config/power_data.db`.
+4. If the old entities linger (template sensors with a `unique_id`), delete them under **Settings → Entities**.
+5. Under **Developer Tools → Statistics**, delete the old `sensor.linz_netz_*` statistics (HA lists them as having no entity).
 
 ## License
 
