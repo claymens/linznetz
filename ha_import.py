@@ -39,6 +39,36 @@ SERIES = [
     (f"{SOURCE}:community", "Linz Netz Community", "community_kwh"),
 ]
 
+# Quarter-hour peak power (Leistungspreis): one hourly row per hour with mean/min/max
+# of that hour's four quarter-hour averages in kW (energy_kwh * 4 = total consumption,
+# the value the power price is billed on). HA derives day/week/month rows from the
+# hourly ones, so a statistics-graph card with period "day" and stat_types [max]
+# shows the daily quarter-hour peak.
+#
+# Optional: HA_PEAK_SPLIT=YYYY-MM-DD in .env (e.g. the day a change was made) also
+# imports the peak as two disjoint series, before and from that day, so a stacked
+# bar chart can colour them differently (statistics-graph colours per series, not
+# per bar). Not set = only linznetz:peak_15min.
+PEAK_SERIES = [
+    # (statistic_id, name, lower bound, upper bound) — bounds are local hours, None = open
+    (f"{SOURCE}:peak_15min", "Linz Netz Quarter-hour Peak", None, None),
+]
+_split = os.getenv("HA_PEAK_SPLIT", "").strip()
+if _split:
+    try:
+        PEAK_MARK = datetime.strptime(_split, "%Y-%m-%d").strftime("%Y-%m-%dT00:00:00")
+    except ValueError:
+        raise SystemExit(f"HA_PEAK_SPLIT must be YYYY-MM-DD, got {_split!r}")
+    PEAK_SERIES += [
+        (f"{SOURCE}:peak_15min_before", f"Linz Netz Quarter-hour Peak (before {_split})", None,      PEAK_MARK),
+        (f"{SOURCE}:peak_15min_after",  f"Linz Netz Quarter-hour Peak (from {_split})",   PEAK_MARK, None),
+    ]
+
+
+def peak_meta_key(statistic_id: str) -> str:
+    """meta key set once a peak series' full history has been backfilled."""
+    return "ha_peak_imported" if statistic_id == f"{SOURCE}:peak_15min" else f"ha_imported:{statistic_id}"
+
 
 def get_meta(key: str) -> str | None:
     conn = sqlite3.connect(DB_PATH)
@@ -124,6 +154,70 @@ def load_hourly(col: str, since_hour: str | None, until_hour: str | None) -> lis
     return result
 
 
+def load_hourly_peak(since_hour: str | None, until_hour: str | None) -> list[dict]:
+    """Hourly mean/min/max of the quarter-hour average power in kW, in [since_hour, until_hour)."""
+    conn = sqlite3.connect(DB_PATH)
+    rows = conn.execute("""
+        SELECT strftime('%Y-%m-%dT%H:00:00', timestamp_from) AS hour,
+               AVG(energy_kwh) * 4, MIN(energy_kwh) * 4, MAX(energy_kwh) * 4
+        FROM consumption
+        WHERE energy_kwh IS NOT NULL
+        GROUP BY hour
+        ORDER BY hour
+    """).fetchall()
+    conn.close()
+
+    result = []
+    for hour, mean, lo, hi in rows:
+        if (since_hour is None or hour >= since_hour) and (until_hour is None or hour < until_hour):
+            dt = datetime.fromisoformat(hour).replace(tzinfo=TZ)
+            result.append({"start": dt.isoformat(), "mean": round(mean, 3),
+                           "min": round(lo, 3), "max": round(hi, 3)})
+    return result
+
+
+async def send_chunks(ws, msg_id: int, metadata: dict, stats: list[dict]) -> tuple[int, bool]:
+    all_ok = True
+    for i in range(0, len(stats), CHUNK):
+        await ws.send(json.dumps({
+            "id": msg_id,
+            "type": "recorder/import_statistics",
+            "metadata": metadata,
+            "stats": stats[i : i + CHUNK],
+        }))
+        result = json.loads(await ws.recv())
+        ok = result.get("success", False)
+        all_ok = all_ok and ok
+        end = min(i + CHUNK, len(stats))
+        print(f"  {'✅' if ok else '❌'} entries {i + 1}–{end}" +
+              (f"  error: {result.get('error')}" if not ok else ""))
+        msg_id += 1
+    return msg_id, all_ok
+
+
+async def import_peak(ws, msg_id: int, statistic_id: str, name: str,
+                      since_hour: str | None, until_hour: str | None) -> tuple[int, bool]:
+    stats = load_hourly_peak(since_hour, until_hour)
+    print(f"{name}: {len(stats)} entries")
+    return await send_chunks(ws, msg_id, {
+        "has_mean": True,
+        "has_sum":  False,
+        "mean_type":  1,          # StatisticMeanType.ARITHMETIC
+        "unit_class": "power",
+        "name":     name,
+        "source":   SOURCE,
+        "statistic_id": statistic_id,
+        "unit_of_measurement": "kW",
+    }, stats)
+
+
+def clamp(since: str | None, until: str | None, lo: str | None, hi: str | None):
+    """Intersect [since, until) with [lo, hi); returns None if empty."""
+    a = max(x for x in (since, lo) if x) if (since or lo) else None
+    b = min(x for x in (until, hi) if x) if (until or hi) else None
+    return None if (a and b and a >= b) else (a, b)
+
+
 async def import_series(ws, msg_id: int, statistic_id: str, name: str, col: str,
                         since_hour: str | None, until_hour: str | None) -> tuple[int, bool]:
     stats = load_hourly(col, since_hour, until_hour)
@@ -193,7 +287,7 @@ async def main(full: bool = False, last_period: str | None = None):
         if last_import and last_run:
             last_import_dt = datetime.fromisoformat(last_import)
             last_run_dt    = datetime.fromtimestamp(float(last_run))
-            if last_import_dt >= last_run_dt:
+            if last_import_dt >= last_run_dt and all(get_meta(peak_meta_key(p[0])) for p in PEAK_SERIES):
                 print("Database unchanged since last import — nothing to do.")
                 return
 
@@ -226,8 +320,28 @@ async def main(full: bool = False, last_period: str | None = None):
                     all_ok = False
                 print()
 
+            # A peak series not imported before gets its whole history once.
+            new_peaks = []
+            for statistic_id, name, lo, hi in PEAK_SERIES:
+                backfill = not get_meta(peak_meta_key(statistic_id))
+                rng = clamp(None if backfill else since_hour, effective_until, lo, hi)
+                if rng is None:
+                    continue
+                msg_id, ok = await import_peak(ws, msg_id, statistic_id, name, *rng)
+                all_ok = all_ok and ok
+                if backfill:
+                    new_peaks.append(statistic_id)
+                print()
+
         if all_ok:
             set_last_import(effective_until)
+            if new_peaks:
+                conn = sqlite3.connect(DB_PATH)
+                for statistic_id in new_peaks:
+                    conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                                 (peak_meta_key(statistic_id), datetime.now().strftime("%Y-%m-%dT%H:%M:%S")))
+                conn.commit()
+                conn.close()
             print("Import complete.")
         else:
             print("Import finished with errors — ha_last_import not updated, will retry next run.")

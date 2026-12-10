@@ -9,7 +9,7 @@ Scrapes quarter-hourly power consumption data from the LINZ NETZ portal, stores 
 - ⚡ **Quarter-hourly data** scraped from the LINZ NETZ portal via Playwright
 - 🗄️ **SQLite archive** with full history and incremental updates
 - 🌐 **Browser-based viewer** — filter, sort, export CSV, no server needed
-- 🏠 **Home Assistant integration** — Energy Dashboard with full historical data
+- 🏠 **Home Assistant integration** — Energy Dashboard with full historical data, plus the daily quarter-hour peak (kW)
 - 📋 **Last run log** — `lastrun.log` always shows the output of the most recent run
 
 ## Files
@@ -157,6 +157,37 @@ Table: `consumption`
 | `linznetz:energy` | Linz Netz Energy | `energy_kwh` |
 | `linznetz:grid` | Linz Netz Grid | `grid_kwh` |
 | `linznetz:community` | Linz Netz Community | `community_kwh` |
+| `linznetz:peak_15min` | Linz Netz Quarter-hour Peak | `energy_kwh × 4` (kW) |
+| `linznetz:peak_15min_before` / `_after` | … (before / from `HA_PEAK_SPLIT`) | same, split at that day — only if `HA_PEAK_SPLIT` is set |
+
+`linznetz:peak_15min` is a power statistic, not an energy sum: each hourly row holds the mean, min and max of that hour's four quarter-hour average powers in kW (total consumption, the value the Leistungspreis is billed on). HA derives daily/monthly rows from the hourly ones, so a **Statistics graph** card with `period: day` and `stat_types: [max]` shows the daily quarter-hour peak:
+
+```yaml
+type: statistics-graph
+entities:
+  - {entity: "linznetz:peak_15min", name: Peak}
+period: day
+stat_types: [max]
+chart_type: bar
+days_to_show: 14
+```
+
+**Optional before/after colouring.** The statistics graph colours per series, not per bar. To mark the days from a certain date (e.g. after a change that should lower the peak), set `HA_PEAK_SPLIT=YYYY-MM-DD` in `.env`. The import then also sends two disjoint series, `linznetz:peak_15min_before` and `linznetz:peak_15min_after`; stacked, every day has exactly one bar:
+
+```yaml
+type: statistics-graph
+entities:
+  - {entity: "linznetz:peak_15min_before", name: Peak, color: grey}
+  - {entity: "linznetz:peak_15min_after", name: Peak, color: green}
+period: day
+stat_types: [max]
+chart_type: bar-stack
+days_to_show: 14
+```
+
+To change the date later, delete both statistics in HA (**Developer Tools → Statistics**) and their `ha_imported:…` keys in the `meta` table, then run the import again.
+
+Its full history is backfilled once on the first `--ha` run after updating (tracked per series in the `meta` table: `ha_peak_imported`, `ha_imported:<statistic_id>`); later runs send it incrementally with the other series.
 
 External statistics live only in HA's statistics tables. There are **no entities and nothing to add to `configuration.yaml`**: nothing in HA polls, logs warnings, or shows as unavailable, and the Energy Dashboard uses them directly. Re-running the import is safe — existing hours are updated, new ones are appended.
 

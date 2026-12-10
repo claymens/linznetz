@@ -9,3 +9,6 @@ screenshots/
 page_dump.html
 .claude/
 lastrun.log
+
+# local backups (.env backups contain credentials)
+*.bak-*
