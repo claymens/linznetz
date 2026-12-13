@@ -1,9 +1,11 @@
 import sys
 import os
+import traceback
 from datetime import datetime, timedelta
 
 LASTRUN_LOG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lastrun.log")
 OK = "✅ "
+FAIL = "❌ "
 
 
 class _Tee:
@@ -13,6 +15,7 @@ class _Tee:
     def write(self, data):
         for s in self._streams:
             s.write(data)
+            s.flush()  # keep lastrun.log complete even if the process is killed
 
     def flush(self):
         for s in self._streams:
@@ -78,8 +81,19 @@ if __name__ == "__main__":
         _log.flush()
         sys.stdout = _Tee(sys.__stdout__, _log)
         sys.stderr = _Tee(sys.__stderr__, _log)
+        exit_code = 0
         try:
             run()
+        except SystemExit as e:
+            exit_code = e.code
+            if e.code not in (None, 0):
+                print(f"{FAIL}Exited with code {e.code}", file=sys.stderr)
+        except BaseException:
+            # print while stderr still goes to lastrun.log (cron output is lost otherwise)
+            traceback.print_exc()
+            print(f"{FAIL}Run failed (traceback above)", file=sys.stderr)
+            exit_code = 1
         finally:
             sys.stdout = sys.__stdout__
             sys.stderr = sys.__stderr__
+    sys.exit(exit_code)
