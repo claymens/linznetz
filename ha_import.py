@@ -64,9 +64,20 @@ if _split:
         (f"{SOURCE}:peak_15min_after",  f"Linz Netz Quarter-hour Peak (from {_split})",   PEAK_MARK, None),
     ]
 
+# With HA_PEAK_SPLIT set, daily consumption is split the same way (stacked bars with
+# stat_types [change]): two energy sum series, before and from that day. The "after"
+# series counts its sum from 0 at the split, so its first day is not a jump.
+SPLIT_SUM_SERIES = []
+if _split:
+    SPLIT_SUM_SERIES = [
+        # (statistic_id, name, column, lower bound, upper bound)
+        (f"{SOURCE}:energy_before", f"Linz Netz Energy (before {_split})", "energy_kwh", None,      PEAK_MARK),
+        (f"{SOURCE}:energy_after",  f"Linz Netz Energy (from {_split})",   "energy_kwh", PEAK_MARK, None),
+    ]
+
 
 def peak_meta_key(statistic_id: str) -> str:
-    """meta key set once a peak series' full history has been backfilled."""
+    """meta key set once a peak (or split energy) series' full history has been backfilled."""
     return "ha_peak_imported" if statistic_id == f"{SOURCE}:peak_15min" else f"ha_imported:{statistic_id}"
 
 
@@ -129,9 +140,11 @@ def get_complete_until_hour() -> str | None:
     return until.strftime("%Y-%m-%dT%H:00:00")
 
 
-def load_hourly(col: str, since_hour: str | None, until_hour: str | None) -> list[dict]:
+def load_hourly(col: str, since_hour: str | None, until_hour: str | None,
+                base_hour: str | None = None) -> list[dict]:
     """Aggregate 15-min intervals into hourly buckets with a running cumulative sum.
-    Always computes the full cumulative sum; only returns entries in [since_hour, until_hour)."""
+    Always computes the full cumulative sum; only returns entries in [since_hour, until_hour).
+    base_hour: count the sum from 0 at that hour (hours before it are not added)."""
     conn = sqlite3.connect(DB_PATH)
     rows = conn.execute(f"""
         SELECT strftime('%Y-%m-%dT%H:00:00', timestamp_from) AS hour,
@@ -145,6 +158,8 @@ def load_hourly(col: str, since_hour: str | None, until_hour: str | None) -> lis
     result, running = [], 0.0
     for hour, kwh in rows:
         kwh = kwh or 0.0
+        if base_hour and hour < base_hour:
+            continue
         running = round(running + kwh, 4)
         after_since = since_hour is None or hour >= since_hour
         before_until = until_hour is None or hour < until_hour
@@ -219,8 +234,9 @@ def clamp(since: str | None, until: str | None, lo: str | None, hi: str | None):
 
 
 async def import_series(ws, msg_id: int, statistic_id: str, name: str, col: str,
-                        since_hour: str | None, until_hour: str | None) -> tuple[int, bool]:
-    stats = load_hourly(col, since_hour, until_hour)
+                        since_hour: str | None, until_hour: str | None,
+                        base_hour: str | None = None) -> tuple[int, bool]:
+    stats = load_hourly(col, since_hour, until_hour, base_hour)
     print(f"{name}: {len(stats)} entries")
     all_ok = True
     for i in range(0, len(stats), CHUNK):
@@ -287,7 +303,7 @@ async def main(full: bool = False, last_period: str | None = None):
         if last_import and last_run:
             last_import_dt = datetime.fromisoformat(last_import)
             last_run_dt    = datetime.fromtimestamp(float(last_run))
-            if last_import_dt >= last_run_dt and all(get_meta(peak_meta_key(p[0])) for p in PEAK_SERIES):
+            if last_import_dt >= last_run_dt and all(get_meta(peak_meta_key(p[0])) for p in PEAK_SERIES + SPLIT_SUM_SERIES):
                 print("Database unchanged since last import — nothing to do.")
                 return
 
@@ -328,6 +344,18 @@ async def main(full: bool = False, last_period: str | None = None):
                 if rng is None:
                     continue
                 msg_id, ok = await import_peak(ws, msg_id, statistic_id, name, *rng)
+                all_ok = all_ok and ok
+                if backfill:
+                    new_peaks.append(statistic_id)
+                print()
+
+            # Split energy series: same backfill rule; "after" sums count from its lower bound.
+            for statistic_id, name, col, lo, hi in SPLIT_SUM_SERIES:
+                backfill = not get_meta(peak_meta_key(statistic_id))
+                rng = clamp(None if backfill else since_hour, effective_until, lo, hi)
+                if rng is None:
+                    continue
+                msg_id, ok = await import_series(ws, msg_id, statistic_id, name, col, *rng, base_hour=lo)
                 all_ok = all_ok and ok
                 if backfill:
                     new_peaks.append(statistic_id)

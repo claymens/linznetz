@@ -160,6 +160,7 @@ Table: `consumption`
 | `linznetz:community` | Linz Netz Community | `community_kwh` |
 | `linznetz:peak_15min` | Linz Netz Quarter-hour Peak | `energy_kwh × 4` (kW) |
 | `linznetz:peak_15min_before` / `_after` | … (before / from `HA_PEAK_SPLIT`) | same, split at that day — only if `HA_PEAK_SPLIT` is set |
+| `linznetz:energy_before` / `_after` | Linz Netz Energy (before / from `HA_PEAK_SPLIT`) | `energy_kwh`, split at that day; `_after` sums from 0 at the split — only if `HA_PEAK_SPLIT` is set |
 
 `linznetz:peak_15min` is a power statistic, not an energy sum: each hourly row holds the mean, min and max of that hour's four quarter-hour average powers in kW (total consumption, the value the Leistungspreis is billed on). HA derives daily/monthly rows from the hourly ones, so a **Statistics graph** card with `period: day` and `stat_types: [max]` shows the daily quarter-hour peak:
 
@@ -186,7 +187,20 @@ chart_type: bar-stack
 days_to_show: 14
 ```
 
-To change the date later, delete both statistics in HA (**Developer Tools → Statistics**) and their `ha_imported:…` keys in the `meta` table, then run the import again.
+The same setting also splits daily consumption into `linznetz:energy_before` and `linznetz:energy_after` (energy sums; the `_after` sum starts at 0 on the split day, so its first day is a normal bar):
+
+```yaml
+type: statistics-graph
+entities:
+  - {entity: "linznetz:energy_before", name: Consumption, color: grey}
+  - {entity: "linznetz:energy_after", name: Consumption, color: green}
+period: day
+stat_types: [change]
+chart_type: bar-stack
+days_to_show: 14
+```
+
+To change the date later, delete all four split statistics in HA (**Developer Tools → Statistics**) and their `ha_imported:…` keys in the `meta` table, then run the import again.
 
 Its full history is backfilled once on the first `--ha` run after updating (tracked per series in the `meta` table: `ha_peak_imported`, `ha_imported:<statistic_id>`); later runs send it incrementally with the other series.
 
