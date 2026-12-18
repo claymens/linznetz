@@ -11,6 +11,7 @@ Scrapes quarter-hourly power consumption data from the LINZ NETZ portal, stores 
 - 🌐 **Browser-based viewer** — filter, sort, export CSV, no server needed
 - 🏠 **Home Assistant integration** — Energy Dashboard with full historical data, plus the daily quarter-hour peak (kW)
 - 📋 **Last run log** — `lastrun.log` always shows the output of the most recent run
+- 🚨 **Failures are visible** — if the portal cannot be read (portal down, login or page changed, a month failed), `main.py` still finishes the database/HA steps but ends with `❌ Download from portal failed` and exit code 1 (also `get_data.py` on its own), so cron/monitoring notices
 
 ## Files
 

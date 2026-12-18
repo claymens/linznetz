@@ -63,7 +63,9 @@ def debug_page(page, step_name):
     print(f"  [{step_name}] URL: {page.url}")
     print(f"  [{step_name}] Title: {page.title()}")
 
-def run_archiver(force_months: list[str] | None = None, force_all: bool = False):
+def run_archiver(force_months: list[str] | None = None, force_all: bool = False) -> bool:
+    """Download pending months. Returns False if the portal could not be read (login, page,
+    or a month failed), so callers can exit non-zero; "no data for a month" is not a failure."""
 
     monthly_ranges = generate_monthly_ranges(START_MONTH, END_MONTH)
 
@@ -105,12 +107,13 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
         print(f"{OK}All {len(monthly_ranges)} month(s) are up to date.")
         print(f"   {len(monthly_ranges)} months · {len([f for f in os.listdir(DOWNLOAD_PATH) if f.endswith('.csv')])} CSV files · {archive_size:.1f} MB on disk")
         print(f"   Last file: {sorted(f for f in os.listdir(DOWNLOAD_PATH) if f.endswith('.csv'))[-1][:35]}…\n")
-        return
+        return True
 
     already = len(monthly_ranges) - len(pending)
     if already:
         print(f"Skipping {already} already-downloaded month(s), downloading {len(pending)} remaining.\n")
 
+    ok = False
     with sync_playwright() as p:
         # Launch browser
         browser = p.chromium.launch(headless=True)
@@ -144,13 +147,13 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
                         if DEBUG: debug_page(page, "After Login")
                     else:
                         print(f"  {FAIL}Submit button not found")
-                        return
+                        return False
                 else:
                     print(f"  {FAIL}Login fields not visible")
-                    return
+                    return False
             except Exception as e:
                 print(f"  {FAIL}Login error: {e}")
-                return
+                return False
 
             # After successful login: wait for the form to be present
             print("[3/5] Waiting for page to load...")
@@ -196,7 +199,7 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
                 print(f"  {OK}Selected 'Viertelstundenwerte'")
             except Exception as e:
                 print(f"  {FAIL}Viertelstundenwerte error: {e}")
-                return
+                return False
 
             # Prime the server-side date bean with one Anzeigen click using the form's
             # current (default) dates. Without this, the first real iteration always sends
@@ -221,6 +224,7 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
 
             # Download CSV for each pending month
             print(f"[5/5] Downloading {len(pending)} month(s)...\n")
+            month_failed = False
 
             for i, date_range in enumerate(pending):
                 month_str = date_range['month']
@@ -268,6 +272,7 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
                             pass
                     else:
                         print(f"    {FAIL}'Anzeigen' button not found")
+                        month_failed = True
                         continue
 
                     # Export CSV — matched by text
@@ -296,9 +301,14 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
                 
                 except Exception as e:
                     print(f"    {FAIL}Error processing month {month_str}: {e}")
+                    month_failed = True
                     continue
             
-            print(f"\n{OK}Download complete!\n")
+            if month_failed:
+                print(f"\n{FAIL}Download finished with errors (see above)\n")
+            else:
+                print(f"\n{OK}Download complete!\n")
+            ok = not month_failed
 
         except Exception as e:
             print(f"\n{FAIL}Error: {e}")
@@ -306,7 +316,8 @@ def run_archiver(force_months: list[str] | None = None, force_all: bool = False)
         finally:
             browser.close()
             print(f"{OK}Browser closed.\n")
+    return ok
 
 if __name__ == "__main__":
     print("\n=== LINZ NETZ Power Data Archiver ===\n")
-    run_archiver()
+    sys.exit(0 if run_archiver() else 1)

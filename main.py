@@ -57,7 +57,10 @@ def run():
     print("━" * 50)
     print(f"  Step 1/{steps} — Downloading data from portal")
     print("━" * 50)
-    run_archiver(force_months=force_months, force_all=force_all)
+    # A failed download (portal down, login or page changed) must not end as "All done":
+    # the remaining steps still run (they only re-send what the database has), but the run
+    # exits 1 so cron-run.sh raises the alert.
+    download_ok = run_archiver(force_months=force_months, force_all=force_all)
 
     print("━" * 50)
     print(f"  Step 2/{steps} — Updating database")
@@ -72,6 +75,9 @@ def run():
         print("━" * 50)
         asyncio.run(ha_import(full=ha_full, last_period=ha_full_period))
 
+    if not download_ok:
+        print(f"{FAIL}Download from portal failed: no new data (see step 1).\n")
+        raise SystemExit(1)
     print(f"{OK}All done.\n")
 
 
